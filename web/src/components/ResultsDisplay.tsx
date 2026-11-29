@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import Image from "next/image";
 import {
@@ -8,7 +9,8 @@ import {
   Loader2,
   User,
   Mail,
-  Link,
+  Phone,
+  Link as LinkIcon,
   MapPin,
   Building,
   Brain,
@@ -22,6 +24,9 @@ interface ResultsDisplayProps {
   data: SearchResponse | null;
   isLoading?: boolean;
 }
+
+const VISIBLE_LINKS = 8;
+const PHONE_INFO_FIELD = "Valid number format";
 
 const STATUS_CONFIG = {
   success: { icon: CheckCircle, color: "text-emerald-400", bg: "bg-emerald-500/10", label: "Search Complete" },
@@ -65,13 +70,13 @@ export default function ResultsDisplay({ data, isLoading = false }: ResultsDispl
         >
           <div className="flex items-center gap-3">
             <div className={`p-2 rounded-xl ${bg}`}>
-              <StatusIcon className={`w-5 h-5 ${color}`} />
+              <StatusIcon className={`w-5 h-5 ${color} ${isLoading ? "animate-spin" : ""}`} />
             </div>
             <div>
               <h2 className="text-2xl font-bold text-white">{label}</h2>
               <p className="text-sm text-zinc-500">
                 {isLoading
-                  ? "Querying entity resolution engine..."
+                  ? "Checking public sources… handle searches can take up to a minute."
                   : data?.status === "success"
                   ? `Found ${profiles.length} profile${profiles.length !== 1 ? "s" : ""}`
                   : data?.aiSummary}
@@ -85,11 +90,10 @@ export default function ResultsDisplay({ data, isLoading = false }: ResultsDispl
           )}
         </motion.div>
 
-        {data?.aiSummary && (
+        {data?.aiSummary && data.status === "success" && (
           <motion.div
-            initial={{ opacity: 0, y: 10, height: 0 }}
-            animate={{ opacity: 1, y: 0, height: "auto" }}
-            exit={{ opacity: 0, y: -10, height: 0 }}
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
             transition={{ delay: 0.15, duration: 0.3 }}
             className="mb-8 p-5 bg-zinc-900/50 border border-zinc-800 rounded-2xl"
           >
@@ -100,31 +104,49 @@ export default function ResultsDisplay({ data, isLoading = false }: ResultsDispl
               <div className="flex-1">
                 <h3 className="font-semibold text-white mb-2 flex items-center gap-2">
                   <Sparkles className="w-4 h-4 text-cyan-400" />
-                  AI Entity Resolution Summary
+                  Summary
                 </h3>
                 <p className="text-zinc-300 text-sm leading-relaxed">{data.aiSummary}</p>
               </div>
             </div>
           </motion.div>
         )}
-
-        <AnimatePresence mode="wait">
-          {profiles.length > 0 && (
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{ delay: 0.2, duration: 0.3 }}
-              className="bento-grid"
-            >
-              {profiles.map((profile, index) => (
-                <ProfileCard key={profile.id} profile={profile} index={index} />
+                {data?.searchLinks && data.searchLinks.length > 0 && !isLoading && (
+          <div className="mb-8">
+            <p className="text-xs uppercase tracking-wider text-zinc-500 mb-2">
+              Sites with no free search API. These open in your own browser
+            </p>
+            <div className="flex flex-wrap gap-2">
+              {data.searchLinks.map((l) => (
+                <a
+                  key={l.url}
+                  href={l.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-zinc-400 bg-zinc-900 border border-zinc-800 rounded-lg hover:border-cyan-500/50 hover:text-cyan-400 transition-colors"
+                >
+                  {l.label}
+                  <ExternalLink className="w-3 h-3" />
+                </a>
               ))}
-            </motion.div>
-          )}
-        </AnimatePresence>
+            </div>
+          </div>
+        )}
 
-        {profiles.length === 0 && !isLoading && data?.status !== "pending" && (
+        {profiles.length > 0 && !isLoading && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            transition={{ delay: 0.2, duration: 0.3 }}
+            className="bento-grid"
+          >
+            {profiles.map((profile, index) => (
+              <ProfileCard key={profile.id} profile={profile} index={index} />
+            ))}
+          </motion.div>
+        )}
+
+        {profiles.length === 0 && !isLoading && data?.status === "success" && (
           <motion.div
             initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
@@ -144,7 +166,7 @@ export default function ResultsDisplay({ data, isLoading = false }: ResultsDispl
             animate={{ opacity: 1 }}
             className="bento-grid"
           >
-            {[0, 1, 2, 3, 4, 5].map((i) => (
+            {[0, 1, 2].map((i) => (
               <ProfileSkeleton key={i} />
             ))}
           </motion.div>
@@ -155,11 +177,18 @@ export default function ResultsDisplay({ data, isLoading = false }: ResultsDispl
 }
 
 function ProfileCard({ profile, index }: { profile: Profile; index: number }) {
+  const [showAllLinks, setShowAllLinks] = useState(false);
+
   const confidence = profile.confidence || 0;
   const { color, label } = getConfidenceColor(confidence);
   const matchedFields = profile.matchedFields || [];
+  const links = profile.links || [];
+  const phones = profile.phones || [];
+  const visibleLinks = showAllLinks ? links : links.slice(0, VISIBLE_LINKS);
 
-  const isLargeCard = index === 0 && profile.bio;
+  // A phone search describes the number itself, so a "match %" would be misleading
+  const isNumberInfo = matchedFields.includes(PHONE_INFO_FIELD);
+  const isLargeCard = index === 0 && Boolean(profile.bio);
 
   return (
     <motion.article
@@ -181,19 +210,25 @@ function ProfileCard({ profile, index }: { profile: Profile; index: number }) {
             />
           ) : (
             <div className="w-16 h-16 rounded-xl bg-gradient-to-br from-cyan-500/20 to-zinc-800 flex items-center justify-center ring-2 ring-zinc-800">
-              <User className="w-8 h-8 text-zinc-500" />
+              {isNumberInfo ? (
+                <Phone className="w-8 h-8 text-zinc-500" />
+              ) : (
+                <User className="w-8 h-8 text-zinc-500" />
+              )}
             </div>
           )}
-          <motion.div
-            initial={{ scale: 0 }}
-            animate={{ scale: 1 }}
-            transition={{ delay: 0.2, type: "spring", stiffness: 300 }}
-            className="absolute -bottom-1 -right-1"
-          >
-            <span className={`px-2 py-0.5 text-xs font-semibold rounded-full ${color} text-zinc-950`}>
-              {label}
-            </span>
-          </motion.div>
+          {!isNumberInfo && (
+            <motion.div
+              initial={{ scale: 0 }}
+              animate={{ scale: 1 }}
+              transition={{ delay: 0.2, type: "spring", stiffness: 300 }}
+              className="absolute -bottom-1 -right-1"
+            >
+              <span className={`px-2 py-0.5 text-xs font-semibold rounded-full ${color} text-zinc-950`}>
+                {label}
+              </span>
+            </motion.div>
+          )}
         </div>
 
         <div className="flex-1 min-w-0">
@@ -202,17 +237,28 @@ function ProfileCard({ profile, index }: { profile: Profile; index: number }) {
               <h3 className="font-semibold text-white truncate">{profile.name}</h3>
               {profile.handle && (
                 <p className="text-sm text-zinc-400 truncate flex items-center gap-1">
-                  <Link className="w-3 h-3" />
+                  <LinkIcon className="w-3 h-3" />
                   @{profile.handle}
                 </p>
               )}
             </div>
-            {profile.confidence !== undefined && (
-              <div className="flex items-center gap-1 text-xs text-zinc-500">
-                <span className="font-mono text-white">{Math.round(confidence)}%</span>
-                <span className="text-zinc-600">match</span>
-              </div>
-            )}
+            <div className="flex flex-col items-end gap-1 flex-shrink-0">
+              {!isNumberInfo && profile.confidence !== undefined && (
+                <div className="flex items-center gap-1 text-xs text-zinc-500">
+                  <span className="font-mono text-white">{Math.round(confidence)}%</span>
+                  <span className="text-zinc-600">match</span>
+                </div>
+              )}
+              <span
+                className={`px-2 py-0.5 text-[10px] uppercase tracking-wide rounded border ${
+                  isNumberInfo
+                    ? "border-cyan-500/30 bg-cyan-500/10 text-cyan-400"
+                    : "border-amber-500/30 bg-amber-500/10 text-amber-400"
+                }`}
+              >
+                {isNumberInfo ? "Number info" : "Unverified"}
+              </span>
+            </div>
           </div>
 
           <div className="space-y-1.5 text-sm text-zinc-400">
@@ -222,6 +268,12 @@ function ProfileCard({ profile, index }: { profile: Profile; index: number }) {
                 <span className="truncate">{profile.email}</span>
               </div>
             )}
+            {phones.map((p) => (
+              <div key={p} className="flex items-center gap-2 truncate">
+                <Phone className="w-3 h-3 flex-shrink-0" />
+                <span className="truncate">{p}</span>
+              </div>
+            ))}
             {profile.location && (
               <div className="flex items-center gap-2 truncate">
                 <MapPin className="w-3 h-3 flex-shrink-0" />
@@ -237,39 +289,25 @@ function ProfileCard({ profile, index }: { profile: Profile; index: number }) {
           </div>
 
           {matchedFields.length > 0 && (
-            <motion.div
-              initial={{ opacity: 0, height: 0 }}
-              animate={{ opacity: 1, height: "auto" }}
-              className="mt-3 flex flex-wrap gap-1"
-            >
+            <div className="mt-3 flex flex-wrap gap-1">
               {matchedFields.map((field) => (
                 <span
                   key={field}
                   className="px-2 py-0.5 text-xs bg-cyan-500/10 border border-cyan-500/20 rounded text-cyan-400"
                 >
-                  Matched: {field}
+                  {field}
                 </span>
               ))}
-            </motion.div>
+            </div>
           )}
 
           {profile.bio && (
-            <motion.p
-              initial={{ opacity: 0, height: 0 }}
-              animate={{ opacity: 1, height: "auto" }}
-              className="mt-3 text-sm text-zinc-300 line-clamp-3"
-            >
-              {profile.bio}
-            </motion.p>
+            <p className="mt-3 text-sm text-zinc-300 line-clamp-3">{profile.bio}</p>
           )}
 
-          {profile.links && profile.links.length > 0 && (
-            <motion.div
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              className="mt-3 flex flex-wrap gap-2"
-            >
-              {profile.links.map((link) => (
+          {links.length > 0 && (
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              {visibleLinks.map((link) => (
                 <a
                   key={link.url}
                   href={link.url}
@@ -281,7 +319,16 @@ function ProfileCard({ profile, index }: { profile: Profile; index: number }) {
                   <ExternalLink className="w-3 h-3" />
                 </a>
               ))}
-            </motion.div>
+              {links.length > VISIBLE_LINKS && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllLinks(!showAllLinks)}
+                  className="text-xs text-zinc-500 hover:text-cyan-400 transition-colors"
+                >
+                  {showAllLinks ? "Show less" : `+${links.length - VISIBLE_LINKS} more`}
+                </button>
+              )}
+            </div>
           )}
         </div>
       </div>
@@ -300,7 +347,6 @@ function ProfileSkeleton() {
           <div className="h-4 w-1/3 bg-zinc-800 rounded" />
           <div className="h-4 w-2/3 bg-zinc-800 rounded" />
           <div className="h-4 w-full bg-zinc-800 rounded" />
-          <div className="h-4 w-5/6 bg-zinc-800 rounded" />
         </div>
       </div>
     </article>

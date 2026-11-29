@@ -3,7 +3,7 @@ from typing import Optional, List, Literal
 
 class SearchRequest(BaseModel):
     query: str = Field(min_length=1, max_length=200)
-    query_type: Literal["name", "email", "handle", "unknown"] = "unknown"
+    query_type: Literal["name", "email", "handle", "phone", "unknown"] = "unknown"
     usernames: List[str] = []
     location: Optional[str] = None
     email: Optional[str] = None
@@ -25,6 +25,7 @@ class Profile(BaseModel):
     name: str
     handle: Optional[str] = None
     email: Optional[str] = None
+    phones: List[str] = []
     location: Optional[str] = None
     institution: Optional[str] = None
     bio: Optional[str] = None
@@ -38,3 +39,4 @@ class SearchResponse(BaseModel):
     status: Literal["success", "error"]
     aiSummary: Optional[str] = None
     searchId: str
+    searchLinks: List[Link] = []

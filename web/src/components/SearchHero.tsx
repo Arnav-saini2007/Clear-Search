@@ -1,20 +1,21 @@
 "use client";
 
-import { useState, useCallback, KeyboardEvent, ChangeEvent, FormEvent } from "react";
+import { useId, useState, useCallback, ChangeEvent, FormEvent } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { Search, ChevronDown, ChevronUp, User, Mail, Link, MapPin, X, Loader2 } from "lucide-react";
+import {
+  Search,
+  ChevronDown,
+  ChevronUp,
+  User,
+  Mail,
+  Link as LinkIcon,
+  Phone,
+  MapPin,
+  X,
+  Loader2,
+} from "lucide-react";
 
-type SearchType = "name" | "email" | "handle" | "unknown";
-
-export interface SearchData {
-  query: string;
-  type: SearchType;
-  context: {
-    usernames: string;
-    location: string;
-    email: string;
-  };
-}
+export type SearchType = "name" | "email" | "handle" | "phone" | "unknown";
 
 export interface SearchPayload {
   query: string;
@@ -29,6 +30,7 @@ export interface Profile {
   name: string;
   handle?: string;
   email?: string;
+  phones?: string[];
   location?: string;
   institution?: string;
   bio?: string;
@@ -43,52 +45,72 @@ export interface SearchResponse {
   status: "success" | "error" | "pending";
   aiSummary?: string;
   searchId?: string;
+  searchLinks?: { label: string; url: string }[];
 }
+
+const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8001";
+
+const TYPE_OPTIONS: SearchType[] = ["name", "email", "handle", "phone"];
 
 const BADGE_LABELS: Record<SearchType, string> = {
   name: "Name",
   email: "Email",
   handle: "Handle",
+  phone: "Phone",
   unknown: "Search",
 };
 
 const BADGE_ICONS: Record<SearchType, React.ReactNode> = {
   name: <User className="w-3 h-3" />,
   email: <Mail className="w-3 h-3" />,
-  handle: <Link className="w-3 h-3" />,
+  handle: <LinkIcon className="w-3 h-3" />,
+  phone: <Phone className="w-3 h-3" />,
   unknown: <Search className="w-3 h-3" />,
 };
 
 const detectSearchType = (query: string): SearchType => {
   const trimmed = query.trim();
   if (!trimmed) return "unknown";
-  if (trimmed.includes("@") && trimmed.includes(".")) return "email";
-  if (trimmed.startsWith("@") || /^[a-zA-Z0-9_]+$/.test(trimmed)) return "handle";
+  if (trimmed.includes("@") && trimmed.includes(".") && !trimmed.startsWith("@")) return "email";
+  if (
+    /^\+?[\d\s().-]{8,}$/.test(trimmed) &&
+    trimmed.replace(/\D/g, "").length >= 7
+  ) {
+    return "phone";
+  }
+  if (/^@?[A-Za-z0-9_.-]{3,39}$/.test(trimmed)) return "handle";
   return "name";
 };
 
+interface ContextState {
+  usernames: string;
+  location: string;
+  email: string;
+}
+
 interface SearchHeroProps {
+  onSearchStart?: () => void;
   onSearchComplete?: (data: SearchResponse) => void;
 }
 
-export default function SearchHero({ onSearchComplete }: SearchHeroProps) {
+export default function SearchHero({ onSearchStart, onSearchComplete }: SearchHeroProps) {
   const [query, setQuery] = useState("");
-  const [searchType, setSearchType] = useState<SearchType>("unknown");
+  const [typeOverride, setTypeOverride] = useState<SearchType | null>(null);
   const [isExpanded, setIsExpanded] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [context, setContext] = useState({
+  const [context, setContext] = useState<ContextState>({
     usernames: "",
     location: "",
     email: "",
   });
 
+  const searchType = typeOverride ?? detectSearchType(query);
+
   const handleQueryChange = useCallback((e: ChangeEvent<HTMLInputElement>) => {
-    const value = e.target.value;
-    setQuery(value);
-    setSearchType(detectSearchType(value));
+    setQuery(e.target.value);
   }, []);
 
-  const handleContextChange = useCallback((field: keyof typeof context, value: string) => {
+  const handleContextChange = useCallback((field: keyof ContextState, value: string) => {
     setContext((prev) => ({ ...prev, [field]: value }));
   }, []);
 
@@ -112,44 +134,41 @@ export default function SearchHero({ onSearchComplete }: SearchHeroProps) {
     if (!query.trim() || isSubmitting) return;
 
     setIsSubmitting(true);
+    onSearchStart?.();
     const payload = buildPayload();
 
     try {
-      const response = await fetch("http://127.0.0.1:8001/api/search", {
+      const response = await fetch(`${API_URL}/api/search`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
 
-      if (!response.ok) throw new Error("Search failed");
+      if (!response.ok) throw new Error(`Search failed (HTTP ${response.status})`);
       const data: SearchResponse = await response.json();
       onSearchComplete?.(data);
     } catch (error) {
       console.error("Search error:", error);
-      onSearchComplete?.({
-        profiles: [],
-        status: "error",
-        aiSummary: error instanceof Error ? error.message : "Search failed",
-      });
+      const message =
+        error instanceof TypeError
+          ? `Could not reach the search engine at ${API_URL}. Is the backend running?`
+          : error instanceof Error
+          ? error.message
+          : "Search failed";
+      onSearchComplete?.({ profiles: [], status: "error", aiSummary: message });
     } finally {
       setIsSubmitting(false);
     }
   };
 
-  const handleKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault();
-      handleSubmit(e as unknown as FormEvent<HTMLFormElement>);
-    }
-  };
-
   const clearAll = () => {
     setQuery("");
-    setSearchType("unknown");
+    setTypeOverride(null);
     setContext({ usernames: "", location: "", email: "" });
   };
 
-  const hasContext = context.usernames || context.location || context.email;
+  const hasContext = Boolean(context.usernames || context.location || context.email);
+  const willRunSherlock = searchType === "handle" || context.usernames.trim().length > 0;
 
   return (
     <section className="relative w-full max-w-4xl mx-auto px-4 py-16 sm:py-24">
@@ -157,7 +176,7 @@ export default function SearchHero({ onSearchComplete }: SearchHeroProps) {
         initial={{ opacity: 0, y: 20 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.5, ease: "easeOut" }}
-        className="bg-zinc-950/50 backdrop-blur-xl border border-zinc-800 rounded-2xl p-8 sm:p-10 dark:bg-zinc-950/50"
+        className="bg-zinc-950/50 backdrop-blur-xl border border-zinc-800 rounded-2xl p-8 sm:p-10"
       >
         <div className="text-center mb-10">
           <motion.h1
@@ -174,7 +193,8 @@ export default function SearchHero({ onSearchComplete }: SearchHeroProps) {
             transition={{ delay: 0.2, duration: 0.4 }}
             className="mt-3 text-lg text-zinc-400 max-w-2xl mx-auto"
           >
-            Find anyone by name, email, or handle. Add context to refine results.
+            Search public information by name, email, handle or phone number. Add
+            context to refine results.
           </motion.p>
         </div>
 
@@ -198,11 +218,9 @@ export default function SearchHero({ onSearchComplete }: SearchHeroProps) {
                   type="search"
                   value={query}
                   onChange={handleQueryChange}
-                  onKeyDown={handleKeyDown}
-                  placeholder="Search by name, email, or @handle..."
+                  placeholder="Name, email, @handle or +91 phone..."
                   className="w-full h-14 pl-12 pr-16 py-3 text-lg bg-zinc-900 border border-zinc-800 rounded-xl text-white placeholder-zinc-600 focus:outline-none focus:ring-2 focus:ring-cyan-500 focus:border-transparent transition-all duration-200"
                   autoComplete="off"
-                  autoFocus
                 />
                 {query && (
                   <motion.button
@@ -219,7 +237,7 @@ export default function SearchHero({ onSearchComplete }: SearchHeroProps) {
               </div>
             </motion.div>
 
-            <AnimatePresence mode="wait">
+            <AnimatePresence>
               {query && (
                 <motion.div
                   initial={{ opacity: 0, y: -8 }}
@@ -228,48 +246,52 @@ export default function SearchHero({ onSearchComplete }: SearchHeroProps) {
                   transition={{ duration: 0.2 }}
                   className="mt-3 flex items-center justify-center gap-2 flex-wrap"
                 >
-                  <motion.span
-                    initial={{ opacity: 0, scale: 0.8 }}
-                    animate={{ opacity: 1, scale: 1 }}
-                    className="inline-flex items-center gap-1.5 px-3 py-1 bg-cyan-500/20 border border-cyan-500/30 rounded-full text-cyan-400 text-sm font-medium"
-                  >
-                    {BADGE_ICONS[searchType]}
-                    <span>{BADGE_LABELS[searchType]}</span>
-                    <span className="w-1 h-1 rounded-full bg-cyan-400" aria-hidden="true" />
-                  </motion.span>
-                  {searchType !== "unknown" && (
-                    <motion.span
-                      initial={{ opacity: 0, scale: 0.8 }}
-                      animate={{ opacity: 1, scale: 1 }}
-                      className="text-zinc-500 text-xs uppercase tracking-wider"
-                    >
-                      Auto-detected
-                    </motion.span>
-                  )}
+                  {TYPE_OPTIONS.map((t) => {
+                    const active = searchType === t;
+                    return (
+                      <button
+                        key={t}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => setTypeOverride(typeOverride === t ? null : t)}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full border text-sm font-medium transition-colors ${
+                          active
+                            ? "bg-cyan-500/20 border-cyan-500/30 text-cyan-400"
+                            : "bg-zinc-900 border-zinc-800 text-zinc-500 hover:text-zinc-300"
+                        }`}
+                      >
+                        {BADGE_ICONS[t]}
+                        <span>{BADGE_LABELS[t]}</span>
+                      </button>
+                    );
+                  })}
+                  <span className="text-zinc-500 text-xs uppercase tracking-wider">
+                    {typeOverride ? "Manual" : "Auto-detected"}
+                  </span>
                 </motion.div>
               )}
             </AnimatePresence>
           </div>
 
-          <AnimatePresence mode="wait">
-            <motion.button
-              type="button"
-              onClick={() => setIsExpanded(!isExpanded)}
-              whileHover={{ scale: 1.02 }}
-              whileTap={{ scale: 0.98 }}
-              className="w-full flex items-center justify-center gap-2 px-4 py-3 bg-zinc-900 border border-zinc-800 rounded-xl text-zinc-300 hover:border-zinc-700 hover:bg-zinc-800 transition-all duration-200"
+          <motion.button
+            type="button"
+            onClick={() => setIsExpanded(!isExpanded)}
+            whileHover={{ scale: 1.02 }}
+            whileTap={{ scale: 0.98 }}
+            className="w-full flex items-center justify-center gap-2 px-4 py-3 bg-zinc-900 border border-zinc-800 rounded-xl text-zinc-300 hover:border-zinc-700 hover:bg-zinc-800 transition-all duration-200"
+          >
+            <span className="font-medium">
+              {isExpanded ? "Hide context" : "+ Add context (Optional)"}
+            </span>
+            <motion.span
+              animate={{ rotate: isExpanded ? 180 : 0 }}
+              transition={{ duration: 0.2 }}
             >
-              <span className="font-medium">{isExpanded ? "Hide context" : "+ Add context (Optional)"}</span>
-              <motion.span
-                animate={{ rotate: isExpanded ? 180 : 0 }}
-                transition={{ duration: 0.2 }}
-              >
-                {isExpanded ? <ChevronUp className="w-5 h-5" /> : <ChevronDown className="w-5 h-5" />}
-              </motion.span>
-            </motion.button>
-          </AnimatePresence>
+              {isExpanded ? <ChevronUp className="w-5 h-5" /> : <ChevronDown className="w-5 h-5" />}
+            </motion.span>
+          </motion.button>
 
-          <AnimatePresence mode="wait">
+          <AnimatePresence>
             {isExpanded && (
               <motion.div
                 initial={{ opacity: 0, height: 0, y: -10 }}
@@ -281,11 +303,11 @@ export default function SearchHero({ onSearchComplete }: SearchHeroProps) {
                 <div className="grid gap-4 sm:grid-cols-2">
                   <ContextInput
                     label="Known Usernames / Social Links"
-                    placeholder="@twitter, github.com/user, linkedin.com/in/..."
+                    placeholder="@twitter, github.com/user, instagram handle..."
                     value={context.usernames}
                     onChange={(v) => handleContextChange("usernames", v)}
-                    icon={<Link className="w-4 h-4" />}
-                    hint="Comma-separated profiles"
+                    icon={<LinkIcon className="w-4 h-4" />}
+                    hint="Comma-separated. These are checked on 400+ sites."
                   />
                   <ContextInput
                     label="Location / Institution"
@@ -311,7 +333,7 @@ export default function SearchHero({ onSearchComplete }: SearchHeroProps) {
                     animate={{ opacity: 1 }}
                     className="text-xs text-zinc-500 text-center"
                   >
-                    Context will be included in search payload
+                    Context will be included in the search
                   </motion.p>
                 )}
               </motion.div>
@@ -335,7 +357,7 @@ export default function SearchHero({ onSearchComplete }: SearchHeroProps) {
                   className="flex items-center gap-2"
                 >
                   <Loader2 className="w-5 h-5 animate-spin" />
-                  <span>Searching...</span>
+                  <span>{willRunSherlock ? "Searching 400+ sites…" : "Searching…"}</span>
                 </motion.div>
               ) : (
                 <motion.div
@@ -351,19 +373,6 @@ export default function SearchHero({ onSearchComplete }: SearchHeroProps) {
               )}
             </AnimatePresence>
           </motion.button>
-
-          {hasContext && (
-            <motion.p
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              className="text-center text-xs text-zinc-500"
-            >
-              Payload preview:{' '}
-              <code className="bg-zinc-900 px-2 py-0.5 rounded font-mono text-cyan-400">
-                {JSON.stringify(buildPayload(), null, 2)}
-              </code>
-            </motion.p>
-          )}
         </form>
       </motion.div>
     </section>
@@ -381,13 +390,15 @@ interface ContextInputProps {
 }
 
 function ContextInput({ label, placeholder, value, onChange, icon, type = "text", hint }: ContextInputProps) {
+  const id = useId();
   return (
     <div className="space-y-1.5">
-      <label className="flex items-center gap-2 text-sm font-medium text-zinc-300">
+      <label htmlFor={id} className="flex items-center gap-2 text-sm font-medium text-zinc-300">
         <span className="text-zinc-500">{icon}</span>
         {label}
       </label>
       <input
+        id={id}
         type={type}
         value={value}
         onChange={(e) => onChange(e.target.value)}
